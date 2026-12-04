@@ -9,17 +9,21 @@ export function HitlQueue({
   pending,
   onDecided,
   onSelect,
+  token,
+  canDecide,
 }: {
   pending: ExecutionDoc[];
   onDecided: () => void;
   onSelect: (executionId: string) => void;
+  token: string;
+  canDecide: boolean;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
 
   async function decide(executionId: string, decision: "approved" | "rejected") {
     setBusy(executionId);
     try {
-      await submitHitlDecision(executionId, decision, "dashboard-reviewer");
+      await submitHitlDecision(executionId, decision, "dashboard-reviewer", token);
       onDecided();
     } finally {
       setBusy(null);
@@ -50,7 +54,7 @@ export function HitlQueue({
                       <span>{String(ex.task_data.customer_id ?? "")}</span>
                     </div>
                   </button>
-                  <div className="flex gap-2">
+                  {canDecide && <div className="flex gap-2">
                     <button
                       disabled={busy === ex.execution_id}
                       onClick={() => decide(ex.execution_id, "approved")}
@@ -65,7 +69,7 @@ export function HitlQueue({
                     >
                       Reject
                     </button>
-                  </div>
+                  </div>}
                 </motion.div>
               );
             })}

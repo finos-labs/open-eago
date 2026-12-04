@@ -29,13 +29,13 @@ const SCENARIOS: { key: string; label: string; description: string; accent: stri
   },
 ];
 
-export function ScenarioLauncher({ onSubmitted }: { onSubmitted: (executionId: string) => void }) {
+export function ScenarioLauncher({ onSubmitted, token }: { onSubmitted: (executionId: string) => void; token: string }) {
   const [pending, setPending] = useState<string | null>(null);
 
   async function launch(key: string) {
     setPending(key);
     try {
-      const { execution_id } = await submitScenario(key);
+      const { execution_id } = await submitScenario(key, token);
       onSubmitted(execution_id);
     } finally {
       setPending(null);

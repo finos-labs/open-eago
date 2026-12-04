@@ -18,6 +18,7 @@ set -uo pipefail
 REGISTRY=http://127.0.0.1:8443
 AGENT_CONTRACT=http://127.0.0.1:9001
 ORCH=http://127.0.0.1:8000
+AUTH_HEADER="Authorization: Bearer ${EAGO_OPERATOR_TOKEN:?Set EAGO_OPERATOR_TOKEN before running this script}"
 
 section() { printf "\n=== %s ===\n" "$1"; }
 
@@ -25,13 +26,13 @@ section() { printf "\n=== %s ===\n" "$1"; }
 
 submit_scenario() {
   local scenario="$1"
-  curl -s -X POST "$ORCH/api/v1/executions" \
+  curl -s -X POST "$ORCH/api/v1/executions" -H "$AUTH_HEADER" \
     -H 'Content-Type: application/json' \
     -d "{\"scenario\": \"$scenario\"}" | jq -r '.execution_id'
 }
 
 submit_task_data() {
-  curl -s -X POST "$ORCH/api/v1/executions" \
+  curl -s -X POST "$ORCH/api/v1/executions" -H "$AUTH_HEADER" \
     -H 'Content-Type: application/json' \
     -d "$1" | jq -r '.execution_id'
 }
@@ -43,7 +44,7 @@ wait_for_status() {
   local waited=0
   local status=""
   while [ "$waited" -lt "$max_wait" ]; do
-    status=$(curl -s "$ORCH/api/v1/executions/$execution_id" | jq -r '.status')
+    status=$(curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/executions/$execution_id" | jq -r '.status')
     case "$status" in
       completed|rejected|failed|awaiting_hitl) echo "$status"; return 0 ;;
     esac
@@ -55,7 +56,7 @@ wait_for_status() {
 
 summarize() {
   local execution_id="$1"
-  curl -s "$ORCH/api/v1/executions/$execution_id" | jq '{
+  curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/executions/$execution_id" | jq '{
     execution_id, scenario, status,
     phases: (.phases | keys),
     risk: (.phases.validation_compliance.document.risk_assessment // .validation_draft.risk_assessment
@@ -135,10 +136,11 @@ echo "status after validation: $(wait_for_status "$EXEC_HITL")"
 summarize "$EXEC_HITL"
 
 section "7b. Pending HITL queue"
-curl -s "$ORCH/api/v1/executions/pending-hitl" | jq '{total, pending: [.executions[].execution_id]}'
+curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/executions/pending-hitl" | jq '{total, pending: [.executions[].execution_id]}'
 
 section "7c. Approving the pending decision"
 curl -s -X POST "$ORCH/api/v1/executions/$EXEC_HITL/hitl-decision" \
+  -H "$AUTH_HEADER" \
   -H 'Content-Type: application/json' \
   -d '{"decision": "approved", "reviewer_id": "test-script-reviewer"}' | jq .
 echo "final status: $(wait_for_status "$EXEC_HITL")"
@@ -163,12 +165,12 @@ summarize "$EXEC_CUSTOM"
 # --- 9. Fleet-wide views ---------------------------------------------------
 
 section "9. KPIs"
-curl -s "$ORCH/api/v1/kpis" | jq .
+curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/kpis" | jq .
 
 section "9b. Recent executions"
-curl -s "$ORCH/api/v1/executions?limit=10" | jq '.executions[] | {execution_id, scenario, status}'
+curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/executions?limit=10" | jq '.executions[] | {execution_id, scenario, status}'
 
 section "9c. Recent events"
-curl -s "$ORCH/api/v1/events?limit=10" | jq '.events[] | {execution_id, phase, event_type, timestamp}'
+curl -s -H "$AUTH_HEADER" "$ORCH/api/v1/events?limit=10" | jq '.events[] | {execution_id, phase, event_type, timestamp}'
 
 section "Done"

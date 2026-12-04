@@ -78,14 +78,31 @@ done
 
 Each one self-registers with the registry on startup and re-syncs every 20s. (It takes ~90-100s before a freshly started agent is *discoverable* — see "Known operational quirk" below — but `check_environment.sh` will tell you exactly when it's ready.)
 
-### 5. Orchestrator — *new terminal, leave running*
+### 5. Set dashboard API credentials
+
+The orchestrator requires separate viewer and operator bearer tokens. Generate two different random values (each at least 32 characters) and keep them private:
+
+```bash
+python3 -c 'import secrets; print(secrets.token_hex(32))'
+```
+
+In the terminal used to start the orchestrator, export the generated values:
+
+```bash
+export EAGO_VIEWER_TOKEN="paste-generated-viewer-token-here"
+export EAGO_OPERATOR_TOKEN="paste-generated-operator-token-here"
+```
+
+Viewer tokens can read dashboard data. Operator tokens can also launch executions and submit HITL decisions. The dashboard prompts for a token and keeps it only in page memory. For local-only experimentation, `EAGO_AUTH_DISABLED=true` explicitly disables API authentication; never use that setting on a reachable deployment. These shared demo tokens provide role separation, not individual operator identity or production-grade account management.
+
+### 6. Orchestrator — *new terminal, leave running*
 
 ```bash
 cd examples/reference-implementation/orchestrator
 ../.venv/bin/python3 -m uvicorn app.main:app --port 8000
 ```
 
-### 6. Dashboard — *new terminal, leave running*
+### 7. Dashboard — *new terminal, leave running*
 
 ```bash
 cd examples/reference-implementation/dashboard
@@ -93,7 +110,7 @@ npm install
 npm run dev
 ```
 
-### 7. Verify everything is ready
+### 8. Verify everything is ready
 
 ```bash
 cd examples/reference-implementation
@@ -121,6 +138,8 @@ READY: all components up. Open http://localhost:5173
 ```
 
 ### Testing the flow without the dashboard
+
+Set `EAGO_OPERATOR_TOKEN` in the terminal before running the authenticated flow or WebSocket scripts.
 
 ```bash
 cd examples/reference-implementation
@@ -191,4 +210,4 @@ Every phase artifact is validated against `spec/v0.1.0/schemas/*.json` (the same
 
 - mTLS/SPIRE (supported by `agent-template`/`agent-registry`, intentionally disabled here for setup simplicity - see those examples' READMEs to enable it)
 - Persistence beyond a single Mongo collection per execution (no sharding, no replica set)
-- Authentication/authorization on the orchestrator's own REST/WebSocket API (it's a local demo surface)
+- Production identity management and per-person operator attribution (the reference app uses shared role tokens)

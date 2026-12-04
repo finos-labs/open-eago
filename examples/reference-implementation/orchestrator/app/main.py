@@ -12,11 +12,13 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app import persistence, registry_client, workflow
+from app.auth import require_operator, require_viewer, validate_auth_configuration, websocket_role
+from app.config import AUTH_DISABLED, CORS_ORIGINS
 from app.seed_scenarios import SCENARIOS
 from app.ws_hub import hub
 
@@ -26,6 +28,9 @@ logger = logging.getLogger("orchestrator.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_auth_configuration()
+    if AUTH_DISABLED:
+        logger.warning("Orchestrator authentication is disabled; use only in a trusted local demo")
     await persistence.connect()
     logger.info("Connected to MongoDB")
     yield
@@ -38,7 +43,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_credentials=False,
+    allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -73,12 +79,14 @@ async def health():
 
 
 @app.get("/api/v1/scenarios", tags=["executions"])
-async def list_scenarios():
+async def list_scenarios(_role: str = Depends(require_viewer)):
     return {"scenarios": [{"name": name, "task_data": data} for name, data in SCENARIOS.items()]}
 
 
 @app.post("/api/v1/executions", status_code=202, tags=["executions"])
-async def submit_execution(request: SubmitExecutionRequest):
+async def submit_execution(
+    request: SubmitExecutionRequest, _role: str = Depends(require_operator)
+):
     if request.scenario:
         if request.scenario not in SCENARIOS:
             raise HTTPException(400, f"unknown scenario '{request.scenario}'. Known: {list(SCENARIOS)}")
@@ -94,19 +102,19 @@ async def submit_execution(request: SubmitExecutionRequest):
 
 
 @app.get("/api/v1/executions", tags=["executions"])
-async def list_executions(status: str | None = None, limit: int = 100):
+async def list_executions(status: str | None = None, limit: int = 100, _role: str = Depends(require_viewer)):
     executions = await persistence.list_executions(limit=limit, status=status)
     return {"total": len(executions), "executions": executions}
 
 
 @app.get("/api/v1/executions/pending-hitl", tags=["executions"])
-async def pending_hitl():
+async def pending_hitl(_role: str = Depends(require_viewer)):
     executions = await persistence.list_pending_hitl()
     return {"total": len(executions), "executions": executions}
 
 
 @app.get("/api/v1/executions/{execution_id}", tags=["executions"])
-async def get_execution(execution_id: str):
+async def get_execution(execution_id: str, _role: str = Depends(require_viewer)):
     doc = await persistence.get_execution(execution_id)
     if doc is None:
         raise HTTPException(404, f"execution {execution_id} not found")
@@ -114,7 +122,9 @@ async def get_execution(execution_id: str):
 
 
 @app.post("/api/v1/executions/{execution_id}/hitl-decision", tags=["executions"])
-async def hitl_decision(execution_id: str, request: HitlDecisionRequest):
+async def hitl_decision(
+    execution_id: str, request: HitlDecisionRequest, _role: str = Depends(require_operator)
+):
     if request.decision not in ("approved", "rejected", "modified"):
         raise HTTPException(400, "decision must be one of: approved, rejected, modified")
     try:
@@ -127,25 +137,34 @@ async def hitl_decision(execution_id: str, request: HitlDecisionRequest):
 
 
 @app.get("/api/v1/agents", tags=["registry"])
-async def list_agents():
+async def list_agents(_role: str = Depends(require_viewer)):
     agents = await registry_client.list_agents()
     return {"total": len(agents), "agents": agents}
 
 
 @app.get("/api/v1/events", tags=["events"])
-async def list_events(limit: int = 100):
+async def list_events(limit: int = 100, _role: str = Depends(require_viewer)):
     events = await persistence.list_recent_events(limit=limit)
     return {"total": len(events), "events": events}
 
 
 @app.get("/api/v1/kpis", tags=["events"])
-async def kpis():
+async def kpis(_role: str = Depends(require_viewer)):
     return await persistence.kpi_summary()
+
+
+@app.get("/api/v1/auth/me", tags=["system"])
+async def auth_me(role: str = Depends(require_viewer)):
+    return {"role": role}
 
 
 @app.websocket("/ws/feed")
 async def ws_feed(websocket: WebSocket):
-    await hub.connect_global(websocket)
+    role = websocket_role(websocket)
+    if role is None:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+    await hub.connect_global(websocket, subprotocol="open-eago")
     try:
         while True:
             await websocket.receive_text()
@@ -155,7 +174,11 @@ async def ws_feed(websocket: WebSocket):
 
 @app.websocket("/ws/executions/{execution_id}")
 async def ws_execution(websocket: WebSocket, execution_id: str):
-    await hub.connect_execution(websocket, execution_id)
+    role = websocket_role(websocket)
+    if role is None:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+    await hub.connect_execution(websocket, execution_id, subprotocol="open-eago")
     try:
         while True:
             await websocket.receive_text()
