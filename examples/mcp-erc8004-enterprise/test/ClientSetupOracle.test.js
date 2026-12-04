@@ -72,6 +72,20 @@ describe("ClientSetupOracle", function () {
         legalOracle = await LegalOracle.deploy(await identity.getAddress(), await onboardingReg.getAddress());
         await legalOracle.waitForDeployment();
 
+        // Tier 2 human approvers for the review oracles (HumanApproverGate)
+        const ParticipantReg = await ethers.getContractFactory("ParticipantRegistry");
+        const participantReg = await ParticipantReg.deploy(owner.address);
+        await participantReg.waitForDeployment();
+        await participantReg.registerParticipant(
+            ethers.keccak256(ethers.toUtf8Bytes("ACME_BANK")), 0, 0, [], [bankApprover.address], []
+        );
+        await participantReg.registerParticipant(
+            ethers.keccak256(ethers.toUtf8Bytes("ACME_HEDGE_FUND")), 1, 2, [], [clientApprover.address], []
+        );
+        for (const oracle of [amlOracle, creditOracle, legalOracle]) {
+            await oracle.setParticipantRegistry(await participantReg.getAddress());
+        }
+
         // Deploy setup oracle
         const SetupOracle = await ethers.getContractFactory("ClientSetupOracle");
         setupOracle = await SetupOracle.deploy(await identity.getAddress(), await onboardingReg.getAddress());

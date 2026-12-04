@@ -83,7 +83,7 @@ botman_8004/
 │   │   ├── hf_credit_negotiator_bridge.py     #   Bridge: TermsProposed → submitCounterProposal / acceptTerms
 │   │   └── hf_legal_bridge.py                 #   Bridge: MarkupRequested → submitMarkup / approveClientSide
 │   ├── shared/
-│   │   ├── server_base.py                     #   FastMCP factory + @suspended_when_revoked decorator
+│   │   ├── server_base.py                     #   MCPServer factory + @suspended_when_revoked decorator
 │   │   ├── bridge_base.py                     #   Bridge bootstrap + governance preflight
 │   │   ├── vault_signer.py                    #   LocalSigner / VaultSigner — local or HSM backend
 │   │   └── bounds_monitor_client.py           #   Reads bounds-state.json, POSTs to :9090/report
@@ -150,7 +150,7 @@ cd agents_implementation_py && pip install -e . && cd ..
 npx hardhat compile
 ```
 
-> Hardhat config: Solidity 0.8.22, optimizer runs: 1, `viaIR: true` (required for deep stack in oracle fulfillment functions).
+> Hardhat config: Solidity 0.8.30 (EVM `prague`), optimizer runs: 1, `viaIR: true` (required for deep stack in oracle fulfillment functions).
 
 ### 3 — Start Hardhat node (separate terminal)
 
@@ -553,7 +553,7 @@ Deploys and drives the full flow in one Hardhat session. Exit code 0 means `Read
 [7] ReadyToTransact ✓  (phaseBitmask == 0x3F)
 ```
 
-The flow-driver uses `signers[0]` as the bank Tier-2 human approver, `signers[1..10]` as agent wallets (matching the registration order in deploy.js), and `signers[11]` as the HF institution Tier-2 human approver for bilateral legal approval.
+The flow-driver uses `signers[0]` as the bank Tier-2 human approver, `signers[1..10]` as agent wallets (matching the registration order in deploy.js), and `signers[11]` as the HF institution Tier-2 human approver for bilateral legal approval. `deploy.js` registers these two addresses as approvers of a demo bank and a demo hedge fund in `ParticipantRegistry` and points the AML, Credit and Legal oracles at it with `setParticipantRegistry()`; the oracles refuse human decisions from any other address (see `contracts/oracles/HumanApproverGate.sol`).
 
 ---
 

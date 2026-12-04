@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import "../registries/IIdentityRegistry.sol";
 import "../registries/OnboardingRegistry.sol";
+import "./HumanApproverGate.sol";
 
 /**
  * @title AMLOracle
@@ -15,15 +16,15 @@ import "../registries/OnboardingRegistry.sol";
  * Authorization layers:
  *   1. onlyBankAgent   — bank AML agent (msg.sender == agentWallet, oracle bound to this contract)
  *   2. onlyClientAgent — hedge fund document agent (msg.sender == registered document agent wallet)
- *   3. Tier 2 human    — bank approver registered in ParticipantRegistry (checked off-chain via
- *                        ActionPermitRegistry; enforced here by requiring status == IN_HUMAN_REVIEW
- *                        and caller != the agent wallet, i.e. a separate human approver address)
+ *   3. Tier 2 human    — enforced on-chain by HumanApproverGate: caller must be an approver
+ *                        registered in ParticipantRegistry for the bank agent's institution
+ *                        (senior approver once Escalated), and must not be either agent wallet
  *   4. onlyActiveFlow  — OnboardingRegistry.isActive() must be true (if registry configured)
  *
  * Payload privacy: raw AML results are never stored on-chain. Only
  * keccak256(result) is committed; the full payload is stored off-chain by the bank.
  */
-contract AMLOracle {
+contract AMLOracle is HumanApproverGate {
 
     // ── Status enum ───────────────────────────────────────────────────────────
 
@@ -279,7 +280,8 @@ contract AMLOracle {
 
     /**
      * @notice AML cleared — approved by a bank human approver.
-     *         Caller must NOT be the bank agent wallet (human, not agent).
+     *         Caller must be an authorised approver of the bank agent's institution
+     *         (senior approver once Escalated) and must not be either agent wallet.
      *         Updates OnboardingRegistry phase bitmask.
      */
     function clear(bytes32 requestId, uint256 bankAgentId) external {
@@ -291,14 +293,11 @@ contract AMLOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        // Human approver must not be the agent itself
-        require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "AMLOracle: agent cannot self-approve"
-        );
+        _requireHumanDecider(req);
 
         req.status = Status.Cleared;
         onboardingRegistry.setPhaseComplete(req.flowId, onboardingRegistry.PHASE_AML_CLEARED());
+        _emitHumanDecision(requestId, req.flowId, "AML:CLEAR");
         emit AMLCleared(requestId, req.flowId, bankAgentId, block.timestamp);
     }
 
@@ -314,14 +313,32 @@ contract AMLOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "AMLOracle: agent cannot self-reject"
-        );
+        _requireHumanDecider(req);
 
         req.status = Status.Rejected;
         onboardingRegistry.terminate(req.flowId, reason);
+        _emitHumanDecision(requestId, req.flowId, "AML:REJECT");
         emit AMLRejected(requestId, req.flowId, reason, bankAgentId, block.timestamp);
+    }
+
+    /**
+     * @dev Tier 2 check for clear()/reject(): neither agent may decide, and the caller
+     *      must be an authorised approver for the bank agent's institution
+     *      (a senior approver once the request is Escalated).
+     */
+    function _requireHumanDecider(AMLRequest storage req) internal view {
+        require(
+            msg.sender != identityRegistry.getAgentWallet(req.bankAgentId),
+            "AMLOracle: agent cannot decide its own review"
+        );
+        require(
+            msg.sender != identityRegistry.getAgentWallet(req.clientAgentId),
+            "AMLOracle: counterparty agent cannot decide"
+        );
+        _requireHumanApprover(
+            identityRegistry.getParticipantId(req.bankAgentId),
+            req.status == Status.Escalated
+        );
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────

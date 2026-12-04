@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import "../registries/IIdentityRegistry.sol";
 import "../registries/OnboardingRegistry.sol";
+import "./HumanApproverGate.sol";
 
 /**
  * @title CreditRiskOracle
@@ -22,13 +23,15 @@ import "../registries/OnboardingRegistry.sol";
  * Authorization layers:
  *   1. onlyBankAgent   — bank credit risk agent (agentWallet + oracleAddress binding)
  *   2. onlyClientAgent — hedge fund credit negotiator or document agent
- *   3. Tier 2 human    — bank approver; must not be the agent wallet
+ *   3. Tier 2 human    — enforced on-chain by HumanApproverGate: caller must be an approver
+ *                        registered in ParticipantRegistry for the bank agent's institution
+ *                        (senior approver once Escalated), and must not be either agent wallet
  *   4. onlyActiveFlow  — OnboardingRegistry.isActive() must be true
  *
  * Payload privacy: raw credit assessment results and proposed terms are
  * never stored on-chain. Only keccak256 hashes are committed.
  */
-contract CreditRiskOracle {
+contract CreditRiskOracle is HumanApproverGate {
 
     // ── Status enum ───────────────────────────────────────────────────────────
 
@@ -383,7 +386,8 @@ contract CreditRiskOracle {
 
     /**
      * @notice Credit approved by a bank human approver.
-     *         Caller must NOT be the bank agent wallet.
+     *         Caller must be an authorised approver of the bank agent's institution
+     *         (senior approver once Escalated) and must not be either agent wallet.
      *         Updates OnboardingRegistry phase bitmask.
      */
     function approve(bytes32 requestId, uint256 bankAgentId) external {
@@ -395,13 +399,11 @@ contract CreditRiskOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "CreditRiskOracle: agent cannot self-approve"
-        );
+        _requireHumanDecider(req);
 
         req.status = Status.Approved;
         onboardingRegistry.setPhaseComplete(req.flowId, onboardingRegistry.PHASE_CREDIT_APPROVED());
+        _emitHumanDecision(requestId, req.flowId, "CREDIT:APPROVE");
         emit CreditApproved(requestId, req.flowId, bankAgentId, block.timestamp);
     }
 
@@ -417,14 +419,32 @@ contract CreditRiskOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "CreditRiskOracle: agent cannot self-reject"
-        );
+        _requireHumanDecider(req);
 
         req.status = Status.Rejected;
         onboardingRegistry.terminate(req.flowId, reason);
+        _emitHumanDecision(requestId, req.flowId, "CREDIT:REJECT");
         emit CreditRejected(requestId, req.flowId, reason, bankAgentId, block.timestamp);
+    }
+
+    /**
+     * @dev Tier 2 check for approve()/reject(): neither agent may decide, and the caller
+     *      must be an authorised approver for the bank agent's institution
+     *      (a senior approver once the request is Escalated).
+     */
+    function _requireHumanDecider(CreditRequest storage req) internal view {
+        require(
+            msg.sender != identityRegistry.getAgentWallet(req.bankAgentId),
+            "CreditRiskOracle: agent cannot decide its own review"
+        );
+        require(
+            msg.sender != identityRegistry.getAgentWallet(req.clientAgentId),
+            "CreditRiskOracle: counterparty agent cannot decide"
+        );
+        _requireHumanApprover(
+            identityRegistry.getParticipantId(req.bankAgentId),
+            req.status == Status.Escalated
+        );
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────

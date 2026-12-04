@@ -73,6 +73,23 @@ async function main() {
     await (await onboardingReg.setOracle(setupAddr,        true)).wait();
     await (await onboardingReg.setOracle(deployer.address, true)).wait();
 
+    // Tier 2 human approvers for the AML / Credit / Legal oracles (HumanApproverGate).
+    // signers[0] (deployer) approves for the bank, signers[11] for the hedge-fund
+    // client — the same roles flow-driver.js uses. Approvals fail closed until the
+    // oracles are pointed at this registry.
+    const BANK_PID   = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("DEMO_BANK"));
+    const CLIENT_PID = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("DEMO_HEDGE_FUND"));
+    const hfApprover = signers[11];
+    await (await participantReg.registerParticipant(
+        BANK_PID, 0 /* BANK */, 0 /* BANK_INTERNAL */, [], [deployer.address], []
+    )).wait();
+    await (await participantReg.registerParticipant(
+        CLIENT_PID, 1 /* CLIENT */, 2 /* CLIENT_EXTERNAL */, [], [hfApprover.address], []
+    )).wait();
+    for (const oracle of [amlOracle, creditOracle, legalOracle]) {
+        await (await oracle.setParticipantRegistry(participantAddr)).wait();
+    }
+
     // ── Register agents (same capability→oracle mapping as deploy.js) ─────────
     const capToOracle = {
         'aml_review': amlAddr, 'credit_review': creditAddr, 'legal_review': legalAddr,

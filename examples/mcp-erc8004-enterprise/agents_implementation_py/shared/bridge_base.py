@@ -109,7 +109,7 @@ async def call_mcp_tool(
 ) -> dict:
     """
     Call an MCP server tool via JSON-RPC 2.0 POST /mcp.
-    Compatible with both the Node.js mcp-server-base.js and the Python FastMCP
+    Compatible with both the Node.js mcp-server-base.js and the Python MCPServer
     streamable-http transport (which also handles POST /mcp).
 
     Returns the parsed tool result dict.
@@ -139,7 +139,10 @@ async def call_mcp_tool(
             f"MCP error from {endpoint} tool={tool_name}: {json.dumps(data['error'])}"
         )
 
-    raw = data.get("result", {}).get("content", [{}])[0].get("text")
+    result = data.get("result", {})
+    raw = (result.get("content") or [{}])[0].get("text")
+    if result.get("isError"):
+        raise RuntimeError(f"MCP tool error from {endpoint} tool={tool_name}: {raw}")
     if not raw:
         raise RuntimeError(f"Empty MCP response from {endpoint} tool={tool_name}")
 

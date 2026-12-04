@@ -1,6 +1,7 @@
 """
-server_base.py — FastMCP factory + bounds suspension decorator.
-Port of mcp-server-base.js using the Python MCP SDK's FastMCP.
+server_base.py — MCPServer factory + bounds suspension decorator.
+Port of mcp-server-base.js using the Python MCP SDK (v2) MCPServer
+(named FastMCP in mcp 1.x).
 
 Usage in each server module:
     from servers.server_base import create_server, suspended_when_revoked
@@ -15,7 +16,7 @@ Usage in each server module:
     if __name__ == "__main__":
         import sys
         port = int(sys.argv[1]) if len(sys.argv) > 1 else 8010
-        mcp.run(transport="streamable-http", host="0.0.0.0", port=port)
+        serve(mcp, port)
 """
 
 from __future__ import annotations
@@ -24,29 +25,48 @@ import functools
 import logging
 from typing import Callable
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from shared.bounds_monitor_client import is_tool_suspended
 
 logger = logging.getLogger(__name__)
 
 
-def create_server(name: str, **kwargs) -> FastMCP:
+def create_server(name: str, **kwargs) -> MCPServer:
     """
-    Create a FastMCP server instance.
+    Create an MCPServer instance.
 
     The server exposes a POST /mcp endpoint (streamable-http transport)
     compatible with both the Node.js bridge callMcpTool() helper and
     the Python bridge_base.call_mcp_tool() helper.
     """
-    return FastMCP(name, **kwargs)
+    return MCPServer(name, **kwargs)
+
+
+def serve(mcp: MCPServer, port: int, host: str = "0.0.0.0") -> None:
+    """
+    Run an MCP server over streamable HTTP at POST /mcp.
+
+    Stateless + plain-JSON responses: the oracle bridges make one-shot
+    JSON-RPC calls (bridge_base.call_mcp_tool) without an MCP session or
+    SSE support, so each request must be answerable on its own.
+    """
+    mcp.run(
+        transport="streamable-http",
+        host=host,
+        port=port,
+        stateless_http=True,
+        json_response=True,
+    )
 
 
 def suspended_when_revoked(tool_name: str) -> Callable:
     """
     Decorator that checks bounds-state.json before executing a tool handler.
     If the tool is suspended by the autonomy bounds monitor, raises a
-    ValueError which FastMCP converts to a JSON-RPC error response.
+    ToolError, which MCPServer returns to the caller as an isError result
+    with the suspension reason intact.
 
     Usage:
         @mcp.tool()
@@ -58,7 +78,7 @@ def suspended_when_revoked(tool_name: str) -> Callable:
         async def wrapper(*args, **kwargs):
             suspended, reason = is_tool_suspended(tool_name)
             if suspended:
-                raise ValueError(f"Tool suspended: {reason}")
+                raise ToolError(f"Tool suspended: {reason}")
             return await func(*args, **kwargs)
         return wrapper
     return decorator

@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import "../registries/IIdentityRegistry.sol";
 import "../registries/OnboardingRegistry.sol";
+import "./HumanApproverGate.sol";
 
 /**
  * @title LegalOracle
@@ -22,15 +23,18 @@ import "../registries/OnboardingRegistry.sol";
  * Authorization layers:
  *   1. onlyBankAgent   — bank legal agent (agentWallet + oracleAddress binding)
  *   2. onlyClientAgent — hedge fund legal agent (agentWallet check only)
- *   3. Tier 2 bilateral human — bank approver calls approveBankSide(),
- *                               HF approver calls approveClientSide(),
- *                               then either may call execute()
+ *   3. Tier 2 bilateral human — enforced on-chain by HumanApproverGate:
+ *                               approveBankSide() needs an approver of the bank agent's
+ *                               institution, approveClientSide() an approver of the client
+ *                               agent's institution (senior approvers once Escalated);
+ *                               the two sides must be different people, neither may be
+ *                               an agent wallet; then anyone may call execute()
  *   4. onlyActiveFlow  — OnboardingRegistry.isActive() must be true
  *
  * Payload privacy: contract document text is never stored on-chain.
  * Only keccak256(contractDocument) per round is committed.
  */
-contract LegalOracle {
+contract LegalOracle is HumanApproverGate {
 
     // ── Status enum ───────────────────────────────────────────────────────────
 
@@ -69,6 +73,10 @@ contract LegalOracle {
 
     /// Per-request per-round contract version hashes (immutable audit trail)
     mapping(bytes32 => mapping(uint8 => bytes32)) private _versionHashes;
+
+    /// Who signed each side (audit trail + distinct-approver rule)
+    mapping(bytes32 => address) private _bankApprover;
+    mapping(bytes32 => address) private _clientApprover;
 
     // ── Events ────────────────────────────────────────────────────────────────
 
@@ -271,7 +279,13 @@ contract LegalOracle {
         require(req.status == Status.InHumanReview, "must be InHumanReview to escalate");
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
 
-        req.status = Status.Escalated;
+        // Escalation hands the decision to senior approvers on both sides:
+        // sign-offs given during normal review do not carry over.
+        req.status         = Status.Escalated;
+        req.bankApproved   = false;
+        req.clientApproved = false;
+        delete _bankApprover[requestId];
+        delete _clientApprover[requestId];
         emit Escalated(requestId, req.flowId, reason, block.timestamp);
     }
 
@@ -307,7 +321,9 @@ contract LegalOracle {
 
     /**
      * @notice Bank-side human approver signs off on contract execution.
-     *         Caller must NOT be the bank agent wallet.
+     *         Caller must be an approver of the bank agent's institution (senior
+     *         approver once Escalated), must not be an agent wallet, and must not
+     *         be the person who signed the client side.
      */
     function approveBankSide(bytes32 requestId, uint256 bankAgentId) external {
         LegalRequest storage req = _requests[requestId];
@@ -318,19 +334,28 @@ contract LegalOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "LegalOracle: agent cannot self-approve"
+        _requireNotAgent(req);
+        _requireHumanApprover(
+            identityRegistry.getParticipantId(req.bankAgentId),
+            req.status == Status.Escalated
         );
         require(!req.bankApproved, "bank side already approved");
+        require(
+            msg.sender != _clientApprover[requestId],
+            "LegalOracle: bank and client sides need different approvers"
+        );
 
         req.bankApproved = true;
+        _bankApprover[requestId] = msg.sender;
+        _emitHumanDecision(requestId, req.flowId, "LEGAL:APPROVE_BANK");
         emit BankSideApproved(requestId, req.flowId, block.timestamp);
     }
 
     /**
      * @notice Client-side (hedge fund) human approver signs off on contract execution.
-     *         Caller must NOT be the client agent wallet.
+     *         Caller must be an approver of the client agent's institution (senior
+     *         approver once Escalated), must not be an agent wallet, and must not
+     *         be the person who signed the bank side.
      */
     function approveClientSide(bytes32 requestId, uint256 clientAgentId) external {
         LegalRequest storage req = _requests[requestId];
@@ -341,13 +366,20 @@ contract LegalOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
-        require(
-            msg.sender != identityRegistry.getAgentWallet(clientAgentId),
-            "LegalOracle: agent cannot self-approve"
+        _requireNotAgent(req);
+        _requireHumanApprover(
+            identityRegistry.getParticipantId(req.clientAgentId),
+            req.status == Status.Escalated
         );
         require(!req.clientApproved, "client side already approved");
+        require(
+            msg.sender != _bankApprover[requestId],
+            "LegalOracle: bank and client sides need different approvers"
+        );
 
         req.clientApproved = true;
+        _clientApprover[requestId] = msg.sender;
+        _emitHumanDecision(requestId, req.flowId, "LEGAL:APPROVE_CLIENT");
         emit ClientSideApproved(requestId, req.flowId, block.timestamp);
     }
 
@@ -375,7 +407,8 @@ contract LegalOracle {
 
     /**
      * @notice Reject the legal contract — terminates onboarding flow.
-     *         Either side's human approver may reject. Caller must not be an agent wallet.
+     *         An authorised approver of either side may reject (senior approver once
+     *         Escalated). Caller must not be an agent wallet.
      */
     function reject(bytes32 requestId, uint256 bankAgentId, bytes calldata reason) external {
         LegalRequest storage req = _requests[requestId];
@@ -386,14 +419,29 @@ contract LegalOracle {
             "must be InHumanReview or Escalated"
         );
         require(onboardingRegistry.isActive(req.flowId), "flow terminated");
+        _requireNotAgent(req);
+        bool escalated = req.status == Status.Escalated;
         require(
-            msg.sender != identityRegistry.getAgentWallet(bankAgentId),
-            "LegalOracle: agent cannot self-reject"
+            _isHumanApprover(identityRegistry.getParticipantId(req.bankAgentId), escalated) ||
+            _isHumanApprover(identityRegistry.getParticipantId(req.clientAgentId), escalated),
+            escalated
+                ? "HumanApproverGate: caller is not a senior approver"
+                : "HumanApproverGate: caller is not an authorised approver"
         );
 
         req.status = Status.Rejected;
         onboardingRegistry.terminate(req.flowId, reason);
+        _emitHumanDecision(requestId, req.flowId, "LEGAL:REJECT");
         emit LegalRejected(requestId, req.flowId, reason, block.timestamp);
+    }
+
+    /// @dev Neither the bank agent nor the client agent may act as a human approver.
+    function _requireNotAgent(LegalRequest storage req) internal view {
+        require(
+            msg.sender != identityRegistry.getAgentWallet(req.bankAgentId) &&
+            msg.sender != identityRegistry.getAgentWallet(req.clientAgentId),
+            "LegalOracle: agent wallet cannot act as human approver"
+        );
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────
@@ -411,5 +459,12 @@ contract LegalOracle {
      */
     function getVersionHash(bytes32 requestId, uint8 round) external view returns (bytes32) {
         return _versionHashes[requestId][round];
+    }
+
+    /**
+     * @notice Returns the human approvers who signed each side (address(0) if unsigned).
+     */
+    function getApprovers(bytes32 requestId) external view returns (address bankApprover, address clientApprover) {
+        return (_bankApprover[requestId], _clientApprover[requestId]);
     }
 }

@@ -25,7 +25,7 @@ npm test                  # or: npx hardhat test  (17 test files, no running nod
 npx hardhat node          # start local Hardhat node (keep in a separate terminal)
 ```
 
-> Hardhat config: Solidity 0.8.22, optimizer runs: 1, `viaIR: true` (required for deep stack in oracle fulfillment functions). Networks: `hardhat` (in-process) and `localhost` (127.0.0.1:8545).
+> Hardhat config: Solidity 0.8.30 (EVM `prague`), optimizer runs: 1, `viaIR: true` (required for deep stack in oracle fulfillment functions). Networks: `hardhat` (in-process) and `localhost` (127.0.0.1:8545).
 
 ### Off-chain servers (agents_implementation_py/)
 
@@ -118,6 +118,7 @@ contracts/
 │   ├── CreditRiskOracle.sol       # Credit assessment + term negotiation
 │   ├── LegalOracle.sol            # Draft/markup bilateral approval lifecycle
 │   ├── ClientSetupOracle.sol      # Sequential: setupLegalEntity → setupAccount → setupProducts
+│   ├── HumanApproverGate.sol      # Shared Tier 2 human-approver check (AML/Credit/Legal inherit it)
 │   └── MockOracle.sol             # Minimal stub for unit tests
 └── registries/
     ├── IdentityRegistryUpgradeable.sol   # ERC-8004: ERC-721 identity + oracle binding (UUPS)
@@ -140,7 +141,7 @@ contracts/
 
 | File | Role |
 |---|---|
-| `shared/server_base.py` | FastMCP server factory + `@suspended_when_revoked` decorator |
+| `shared/server_base.py` | MCPServer (mcp 2.x; FastMCP in 1.x) factory + `@suspended_when_revoked` decorator |
 | `shared/bridge_base.py` | Bridge bootstrap: web3.py provider/signer, governance preflight, `call_mcp_tool` |
 | `shared/vault_signer.py` | `LocalSigner` / `VaultSigner` — local key or HashiCorp Vault backend |
 | `bounds_monitor.py` | Autonomy bounds monitor: sliding-window metrics → `bounds-state.json` + optional on-chain `disableTool`/`enableTool`; HTTP API on :9090 |
@@ -175,6 +176,11 @@ Every on-chain request carries a `bytes32 traceId`. `ExecutionTraceLog` records 
 - `actionType` = `keccak256(bytes(patternId))` — used by `ActionPermitRegistry` (e.g. `keccak256("PR:APPROVE")`)
 - Payload privacy: only `keccak256(payload)` stored on-chain; raw data stays off-chain
 - `participantId` is a reserved key in `IdentityRegistryUpgradeable` — set at mint via `_checkAndRecordParticipant`, cannot be set via generic `setMetadata`
+- Tier 2 human decisions (`AMLOracle.clear/reject`, `CreditRiskOracle.approve/reject`, `LegalOracle.approveBankSide/approveClientSide/reject`) are gated on-chain by `HumanApproverGate`:
+  - the caller must be a `ParticipantRegistry` approver (senior approver once `Escalated`); if the agent has a `participantId`, the approver must belong to that institution
+  - neither agent wallet on the request may decide; the two legal sides need different approvers; escalating a legal request discards earlier sign-offs
+  - **fails closed**: the oracle owner must call `setParticipantRegistry()` after deployment (`deploy.js` does this), otherwise every human decision reverts
+  - each accepted decision emits `HumanDecision(requestId, flowId, approver, action, timestamp)`
 
 ## Design documents
 
