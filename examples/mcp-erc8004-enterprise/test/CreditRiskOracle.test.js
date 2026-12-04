@@ -2,8 +2,8 @@ const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 
 describe("CreditRiskOracle", function () {
-    let identity, onboardingReg, creditOracle;
-    let owner, bankAgent, clientAgent, humanApprover, stranger;
+    let identity, onboardingReg, creditOracle, participantReg;
+    let owner, bankAgent, clientAgent, humanApprover, stranger, seniorApprover;
     let bankAgentId, clientAgentId;
     let flowId, requestId;
 
@@ -15,6 +15,7 @@ describe("CreditRiskOracle", function () {
     const AGREED_HASH  = ethers.keccak256(ethers.toUtf8Bytes("credit-terms-agreed"));
     const RESULT_HASH  = ethers.keccak256(ethers.toUtf8Bytes("credit-assessment-result"));
     const REASON       = ethers.toUtf8Bytes("Credit limit unacceptable");
+    const BANK_PID     = ethers.keccak256(ethers.toUtf8Bytes("ACME_BANK"));
 
     async function openRequest(fId) {
         const tx = await creditOracle.connect(bankAgent).requestCreditReview(
@@ -28,7 +29,7 @@ describe("CreditRiskOracle", function () {
     }
 
     beforeEach(async function () {
-        [owner, bankAgent, clientAgent, humanApprover, stranger] = await ethers.getSigners();
+        [owner, bankAgent, clientAgent, humanApprover, stranger, seniorApprover] = await ethers.getSigners();
 
         const Identity = await ethers.getContractFactory("IdentityRegistryUpgradeable");
         identity = await upgrades.deployProxy(Identity, [], { initializer: "initialize" });
@@ -44,6 +45,15 @@ describe("CreditRiskOracle", function () {
             await onboardingReg.getAddress()
         );
         await creditOracle.waitForDeployment();
+
+        // Participant registry: the bank institution and its Tier 2 human approvers
+        const ParticipantReg = await ethers.getContractFactory("ParticipantRegistry");
+        participantReg = await ParticipantReg.deploy(owner.address);
+        await participantReg.waitForDeployment();
+        await participantReg.registerParticipant(
+            BANK_PID, 0 /* BANK */, 0 /* BANK_INTERNAL */, [], [humanApprover.address], [seniorApprover.address]
+        );
+        await creditOracle.setParticipantRegistry(await participantReg.getAddress());
 
         await onboardingReg.setOracle(await creditOracle.getAddress(), true);
         await onboardingReg.setOracle(owner.address, true);
@@ -239,17 +249,48 @@ describe("CreditRiskOracle", function () {
             expect(await onboardingReg.phaseBitmask(flowId)).to.equal(bit);
         });
 
-        it("works from Escalated state", async function () {
+        it("works from Escalated state with a senior approver", async function () {
+            await creditOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
+            await expect(
+                creditOracle.connect(seniorApprover).approve(requestId, bankAgentId)
+            ).to.emit(creditOracle, "CreditApproved");
+        });
+
+        it("reverts for a standard approver once Escalated", async function () {
             await creditOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
             await expect(
                 creditOracle.connect(humanApprover).approve(requestId, bankAgentId)
-            ).to.emit(creditOracle, "CreditApproved");
+            ).to.be.revertedWith("HumanApproverGate: caller is not a senior approver");
         });
 
         it("reverts on self-approval by agent", async function () {
             await expect(
                 creditOracle.connect(bankAgent).approve(requestId, bankAgentId)
-            ).to.be.revertedWith("CreditRiskOracle: agent cannot self-approve");
+            ).to.be.revertedWith("CreditRiskOracle: agent cannot decide its own review");
+        });
+
+        it("reverts on approval by the counterparty (client) agent", async function () {
+            await expect(
+                creditOracle.connect(clientAgent).approve(requestId, bankAgentId)
+            ).to.be.revertedWith("CreditRiskOracle: counterparty agent cannot decide");
+        });
+
+        it("reverts for an address that is not a registered approver", async function () {
+            await expect(
+                creditOracle.connect(stranger).approve(requestId, bankAgentId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+        });
+
+        it("emits HumanDecision with the approver address", async function () {
+            await expect(
+                creditOracle.connect(humanApprover).approve(requestId, bankAgentId)
+            )
+                .to.emit(creditOracle, "HumanDecision")
+                .withArgs(
+                    requestId, flowId, humanApprover.address,
+                    ethers.encodeBytes32String("CREDIT:APPROVE"),
+                    await ethers.provider.getBlock("latest").then(b => b.timestamp + 1)
+                );
         });
     });
 
@@ -274,7 +315,13 @@ describe("CreditRiskOracle", function () {
         it("reverts on self-rejection by agent", async function () {
             await expect(
                 creditOracle.connect(bankAgent).reject(requestId, bankAgentId, REASON)
-            ).to.be.revertedWith("CreditRiskOracle: agent cannot self-reject");
+            ).to.be.revertedWith("CreditRiskOracle: agent cannot decide its own review");
+        });
+
+        it("reverts for an address that is not a registered approver", async function () {
+            await expect(
+                creditOracle.connect(stranger).reject(requestId, bankAgentId, REASON)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
         });
     });
 

@@ -90,7 +90,7 @@ contract ReputationRegistryUpgradeable is OwnableUpgradeable, UUPSUpgradeable {
 
     function initialize(address identityRegistry_) public initializer {
         __Ownable_init(msg.sender);
-        __UUPSUpgradeable_init();
+        // UUPSUpgradeable is stateless since OpenZeppelin 5.5 — no initializer to call.
         require(identityRegistry_ != address(0), "bad identity");
         _identityRegistry = identityRegistry_;
     }

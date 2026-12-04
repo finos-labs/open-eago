@@ -22,7 +22,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 from web3 import Web3
 
-from servers.server_base import create_server, suspended_when_revoked
+from servers.server_base import create_server, serve, suspended_when_revoked
 from shared.bounds_monitor_client import report_tool_call
 from shared.prompt_hash import load_langchain_messages
 
@@ -99,4 +99,4 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8020
     logger.info("[hf-document-server] Starting on port %d", port)
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=port)
+    serve(mcp, port)

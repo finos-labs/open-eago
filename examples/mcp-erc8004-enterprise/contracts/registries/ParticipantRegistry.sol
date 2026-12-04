@@ -195,11 +195,11 @@ contract ParticipantRegistry is IParticipantRegistry, Ownable {
         return _minters[participantId][minter];
     }
 
-    function isApproverFor(bytes32 participantId, address approver) external view returns (bool) {
+    function isApproverFor(bytes32 participantId, address approver) external view override returns (bool) {
         return _approvers[participantId][approver];
     }
 
-    function isSeniorApproverFor(bytes32 participantId, address approver) external view returns (bool) {
+    function isSeniorApproverFor(bytes32 participantId, address approver) external view override returns (bool) {
         return _seniorApprovers[participantId][approver];
     }
 

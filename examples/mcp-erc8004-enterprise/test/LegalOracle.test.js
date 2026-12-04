@@ -2,8 +2,9 @@ const { expect } = require("chai");
 const { ethers, upgrades } = require("hardhat");
 
 describe("LegalOracle", function () {
-    let identity, onboardingReg, legalOracle;
+    let identity, onboardingReg, legalOracle, participantReg;
     let owner, bankAgent, clientAgent, bankApprover, clientApprover, stranger;
+    let bankSenior, clientSenior, bankAgent2, clientAgent2;
     let bankAgentId, clientAgentId;
     let flowId, requestId;
 
@@ -13,6 +14,8 @@ describe("LegalOracle", function () {
     const DRAFT_HASH_2  = ethers.keccak256(ethers.toUtf8Bytes("contract-draft-round-2"));
     const FINAL_HASH    = ethers.keccak256(ethers.toUtf8Bytes("contract-final"));
     const REASON        = ethers.toUtf8Bytes("Indemnity clause unacceptable");
+    const BANK_PID      = ethers.keccak256(ethers.toUtf8Bytes("ACME_BANK"));
+    const CLIENT_PID    = ethers.keccak256(ethers.toUtf8Bytes("ACME_HEDGE_FUND"));
 
     async function openRequest(fId) {
         const tx = await legalOracle.connect(bankAgent).requestLegalReview(
@@ -26,7 +29,8 @@ describe("LegalOracle", function () {
     }
 
     beforeEach(async function () {
-        [owner, bankAgent, clientAgent, bankApprover, clientApprover, stranger] = await ethers.getSigners();
+        [owner, bankAgent, clientAgent, bankApprover, clientApprover, stranger,
+         bankSenior, clientSenior, bankAgent2, clientAgent2] = await ethers.getSigners();
 
         const Identity = await ethers.getContractFactory("IdentityRegistryUpgradeable");
         identity = await upgrades.deployProxy(Identity, [], { initializer: "initialize" });
@@ -42,6 +46,18 @@ describe("LegalOracle", function () {
             await onboardingReg.getAddress()
         );
         await legalOracle.waitForDeployment();
+
+        // Participant registry: both institutions and their Tier 2 human approvers
+        const ParticipantReg = await ethers.getContractFactory("ParticipantRegistry");
+        participantReg = await ParticipantReg.deploy(owner.address);
+        await participantReg.waitForDeployment();
+        await participantReg.registerParticipant(
+            BANK_PID, 0 /* BANK */, 0 /* BANK_INTERNAL */, [], [bankApprover.address], [bankSenior.address]
+        );
+        await participantReg.registerParticipant(
+            CLIENT_PID, 1 /* CLIENT */, 2 /* CLIENT_EXTERNAL */, [], [clientApprover.address], [clientSenior.address]
+        );
+        await legalOracle.setParticipantRegistry(await participantReg.getAddress());
 
         await onboardingReg.setOracle(await legalOracle.getAddress(), true);
         await onboardingReg.setOracle(owner.address, true);
@@ -262,21 +278,76 @@ describe("LegalOracle", function () {
         it("reverts self-approval by bank agent", async function () {
             await expect(
                 legalOracle.connect(bankAgent).approveBankSide(requestId, bankAgentId)
-            ).to.be.revertedWith("LegalOracle: agent cannot self-approve");
+            ).to.be.revertedWith("LegalOracle: agent wallet cannot act as human approver");
         });
 
         it("reverts self-approval by client agent", async function () {
             await expect(
                 legalOracle.connect(clientAgent).approveClientSide(requestId, clientAgentId)
-            ).to.be.revertedWith("LegalOracle: agent cannot self-approve");
+            ).to.be.revertedWith("LegalOracle: agent wallet cannot act as human approver");
         });
 
-        it("bilateral approval works from Escalated state", async function () {
-            await legalOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
+        it("reverts when one agent approves the other side (cross-agent approval)", async function () {
+            await expect(
+                legalOracle.connect(clientAgent).approveBankSide(requestId, bankAgentId)
+            ).to.be.revertedWith("LegalOracle: agent wallet cannot act as human approver");
+            await expect(
+                legalOracle.connect(bankAgent).approveClientSide(requestId, clientAgentId)
+            ).to.be.revertedWith("LegalOracle: agent wallet cannot act as human approver");
+        });
+
+        it("reverts when the same person tries to sign both sides", async function () {
+            await legalOracle.connect(bankApprover).approveBankSide(requestId, bankAgentId);
+            await expect(
+                legalOracle.connect(bankApprover).approveClientSide(requestId, clientAgentId)
+            ).to.be.revertedWith("LegalOracle: bank and client sides need different approvers");
+        });
+
+        it("reverts for an address that is not a registered approver", async function () {
+            await expect(
+                legalOracle.connect(stranger).approveBankSide(requestId, bankAgentId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+            await expect(
+                legalOracle.connect(stranger).approveClientSide(requestId, clientAgentId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+        });
+
+        it("records who signed each side", async function () {
             await legalOracle.connect(bankApprover).approveBankSide(requestId, bankAgentId);
             await legalOracle.connect(clientApprover).approveClientSide(requestId, clientAgentId);
+            const [bankSigner, clientSigner] = await legalOracle.getApprovers(requestId);
+            expect(bankSigner).to.equal(bankApprover.address);
+            expect(clientSigner).to.equal(clientApprover.address);
+        });
+
+        it("bilateral approval works from Escalated state with senior approvers", async function () {
+            await legalOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
+            await legalOracle.connect(bankSenior).approveBankSide(requestId, bankAgentId);
+            await legalOracle.connect(clientSenior).approveClientSide(requestId, clientAgentId);
             await expect(legalOracle.connect(stranger).execute(requestId))
                 .to.emit(legalOracle, "ContractExecuted");
+        });
+
+        it("reverts for standard approvers once Escalated", async function () {
+            await legalOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
+            await expect(
+                legalOracle.connect(bankApprover).approveBankSide(requestId, bankAgentId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not a senior approver");
+        });
+
+        it("escalation discards sign-offs given during normal review", async function () {
+            await legalOracle.connect(bankApprover).approveBankSide(requestId, bankAgentId);
+            await legalOracle.connect(bankAgent).escalate(requestId, bankAgentId, REASON);
+
+            const req = await legalOracle.getRequest(requestId);
+            expect(req.bankApproved).to.equal(false);
+            const [bankSigner] = await legalOracle.getApprovers(requestId);
+            expect(bankSigner).to.equal(ethers.ZeroAddress);
+
+            await legalOracle.connect(clientSenior).approveClientSide(requestId, clientAgentId);
+            await expect(
+                legalOracle.connect(stranger).execute(requestId)
+            ).to.be.revertedWith("LegalOracle: bank side not yet approved");
         });
     });
 
@@ -301,7 +372,68 @@ describe("LegalOracle", function () {
         it("reverts self-rejection by agent", async function () {
             await expect(
                 legalOracle.connect(bankAgent).reject(requestId, bankAgentId, REASON)
-            ).to.be.revertedWith("LegalOracle: agent cannot self-reject");
+            ).to.be.revertedWith("LegalOracle: agent wallet cannot act as human approver");
+        });
+
+        it("allows the client side's approver to reject", async function () {
+            await expect(
+                legalOracle.connect(clientApprover).reject(requestId, bankAgentId, REASON)
+            ).to.emit(legalOracle, "LegalRejected");
+        });
+
+        it("reverts for an address that is not a registered approver", async function () {
+            await expect(
+                legalOracle.connect(stranger).reject(requestId, bankAgentId, REASON)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+        });
+    });
+
+    // ── institution-scoped approvers ──────────────────────────────────────────
+
+    describe("institution-scoped approvers (agents minted with a participantId)", function () {
+        let scopedBankId, scopedClientId, scopedRequestId;
+
+        beforeEach(async function () {
+            await participantReg.addMinter(BANK_PID, bankAgent2.address);
+            await participantReg.addMinter(CLIENT_PID, clientAgent2.address);
+            await identity.setParticipantRegistry(await participantReg.getAddress());
+
+            await identity.connect(bankAgent2)[
+                "register(string,(string,bytes)[],address)"
+            ]("ipfs://bank-legal-agent-2", [], await legalOracle.getAddress());
+            scopedBankId = 2n;
+            await identity.connect(clientAgent2)[
+                "register(string,(string,bytes)[])"
+            ]("ipfs://hf-legal-agent-2", []);
+            scopedClientId = 3n;
+
+            const flowId2 = ethers.keccak256(ethers.toUtf8Bytes("flow-legal-scoped"));
+            await onboardingReg.initiateOnboarding(flowId2, stranger.address);
+            const receipt = await (await legalOracle.connect(bankAgent2).requestLegalReview(
+                flowId2, scopedBankId, scopedClientId
+            )).wait();
+            scopedRequestId = receipt.logs
+                .map(l => { try { return legalOracle.interface.parseLog(l); } catch { return null; } })
+                .find(e => e && e.name === "LegalReviewRequested").args.requestId;
+            await legalOracle.connect(bankAgent2).submitRecommendation(
+                scopedRequestId, scopedBankId, FINAL_HASH, ethers.ZeroHash
+            );
+        });
+
+        it("rejects an approver from the wrong institution on each side", async function () {
+            await expect(
+                legalOracle.connect(clientApprover).approveBankSide(scopedRequestId, scopedBankId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+            await expect(
+                legalOracle.connect(bankApprover).approveClientSide(scopedRequestId, scopedClientId)
+            ).to.be.revertedWith("HumanApproverGate: caller is not an authorised approver");
+        });
+
+        it("accepts each institution's own approver and executes", async function () {
+            await legalOracle.connect(bankApprover).approveBankSide(scopedRequestId, scopedBankId);
+            await legalOracle.connect(clientApprover).approveClientSide(scopedRequestId, scopedClientId);
+            await expect(legalOracle.connect(stranger).execute(scopedRequestId))
+                .to.emit(legalOracle, "ContractExecuted");
         });
     });
 });

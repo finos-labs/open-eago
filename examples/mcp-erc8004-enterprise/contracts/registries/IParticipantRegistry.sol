@@ -32,6 +32,14 @@ interface IParticipantRegistry {
     ///         path) for any active participant.
     function isSeniorApprover(address addr) external view returns (bool);
 
+    /// @notice Returns true if `approver` is a standard Tier 2 approver for
+    ///         `participantId` specifically. Does not check participant activity.
+    function isApproverFor(bytes32 participantId, address approver) external view returns (bool);
+
+    /// @notice Returns true if `approver` is a senior approver for `participantId`
+    ///         specifically. Does not check participant activity.
+    function isSeniorApproverFor(bytes32 participantId, address approver) external view returns (bool);
+
     /// @notice Returns the ParticipantType for the given participantId.
     function getParticipantType(bytes32 participantId) external view returns (ParticipantType);
 

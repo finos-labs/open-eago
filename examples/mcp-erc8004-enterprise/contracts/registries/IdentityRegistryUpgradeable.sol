@@ -71,7 +71,7 @@ contract IdentityRegistryUpgradeable is
         __ERC721_init("AgentIdentity", "AGENT");
         __ERC721URIStorage_init();
         __Ownable_init(msg.sender);
-        __UUPSUpgradeable_init();
+        // UUPSUpgradeable is stateless since OpenZeppelin 5.5 — no initializer to call.
         __EIP712_init("ERC8004IdentityRegistry", "1");
     }
 

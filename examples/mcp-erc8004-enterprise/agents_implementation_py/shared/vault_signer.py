@@ -60,7 +60,10 @@ class LocalSigner(BaseSigner):
         return self._account.sign_transaction(tx)
 
     def sign_message(self, message: bytes) -> bytes:
-        return self._account.sign_message(message).signature
+        # EIP-191 personal_sign envelope — same as VaultSigner.sign_message.
+        from eth_account.messages import encode_defunct
+
+        return self._account.sign_message(encode_defunct(primitive=message)).signature
 
 
 # ── Vault signer (production) ─────────────────────────────────────────────────

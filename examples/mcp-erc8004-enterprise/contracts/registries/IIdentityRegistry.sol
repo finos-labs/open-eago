@@ -43,6 +43,13 @@ interface IIdentityRegistry {
     function getCardHash(uint256 agentId) external view returns (bytes32);
 
     /**
+     * @notice Returns the participantId (owning institution) recorded at mint time.
+     * @param agentId The agent token ID.
+     * @return The participantId, or bytes32(0) if none was recorded.
+     */
+    function getParticipantId(uint256 agentId) external view returns (bytes32);
+
+    /**
      * @notice Returns the owner of the agent NFT.
      */
     function ownerOf(uint256 agentId) external view returns (address);
