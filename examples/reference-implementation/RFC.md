@@ -27,7 +27,7 @@ Before this example, the repo had the building blocks for OpenEAGO (a spec, JSON
 - **NG1** - Production security (mTLS/SPIRE is supported by the underlying components but disabled here for setup simplicity).
 - **NG2** - High availability, multi-instance agents, or load balancing across same-capability agents.
 - **NG3** - Full OASF/agntcy.org schema alignment beyond what `contract-management.schema.json` already requires.
-- **NG4** - Authentication on the orchestrator's own REST/WebSocket surface.
+- **NG4** - Production identity management on the orchestrator's REST/WebSocket surface; the demo uses shared role tokens.
 
 ## 4. Architecture
 
@@ -55,6 +55,7 @@ Per `validation-compliance.schema.json`, every validation document carries a `hi
 | GAP-3 | Registry's reliability/uptime floor (spec §4.2: 0.95 / 99.0%) means a freshly restarted agent is invisible to `/discover` for ~90-100s | Documented in README; correct registry behavior, not a defect |
 | GAP-4 | Only one hierarchy level (`session`) emitted by the Context phase | The spec's full `session -> conversation -> agent -> task` hierarchy would need multiple context records per execution |
 | GAP-5 | No load balancing across multiple instances of the same phase agent | `planning_negotiation`'s discovery takes the first result from `/discover`; genjinni's random-selection load balancing was not reproduced |
+| GAP-6 | Shared viewer/operator bearer tokens do not provide individual operator identity or token lifecycle management | API role checks are enforced; production deployments should use an identity provider and per-person authorization |
 
 ## 6. Relationship to other examples
 

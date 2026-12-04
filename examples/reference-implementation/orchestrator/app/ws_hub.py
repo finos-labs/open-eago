@@ -14,12 +14,12 @@ class Hub:
         self._global: set[WebSocket] = set()
         self._by_execution: dict[str, set[WebSocket]] = {}
 
-    async def connect_global(self, ws: WebSocket) -> None:
-        await ws.accept()
+    async def connect_global(self, ws: WebSocket, subprotocol: str = "open-eago") -> None:
+        await ws.accept(subprotocol=subprotocol)
         self._global.add(ws)
 
-    async def connect_execution(self, ws: WebSocket, execution_id: str) -> None:
-        await ws.accept()
+    async def connect_execution(self, ws: WebSocket, execution_id: str, subprotocol: str = "open-eago") -> None:
+        await ws.accept(subprotocol=subprotocol)
         self._by_execution.setdefault(execution_id, set()).add(ws)
 
     def disconnect_global(self, ws: WebSocket) -> None:

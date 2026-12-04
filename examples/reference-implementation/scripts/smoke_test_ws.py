@@ -5,6 +5,7 @@ live (not via polling) before the REST call's own follow-up GET would see them.
 """
 import asyncio
 import json
+import os
 import sys
 
 import httpx
@@ -15,9 +16,17 @@ WS = "ws://127.0.0.1:8000/ws/feed"
 
 
 async def main() -> int:
-    async with websockets.connect(WS) as ws:
+    token = os.environ.get("EAGO_OPERATOR_TOKEN")
+    if not token:
+        print("Set EAGO_OPERATOR_TOKEN before running this script.", file=sys.stderr)
+        return 2
+    async with websockets.connect(WS, subprotocols=["open-eago", f"open-eago-auth.{token}"]) as ws:
         async with httpx.AsyncClient() as client:
-            resp = await client.post(f"{ORCH}/api/v1/executions", json={"scenario": "approved"})
+            resp = await client.post(
+                f"{ORCH}/api/v1/executions",
+                json={"scenario": "approved"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
             resp.raise_for_status()
             execution_id = resp.json()["execution_id"]
             print(f"submitted {execution_id}, watching {WS} for its events...")

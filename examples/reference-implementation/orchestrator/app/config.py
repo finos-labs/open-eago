@@ -13,6 +13,17 @@ MONGODB_URI = os.environ.get(
 )
 MONGODB_DATABASE = os.environ.get("EAGO_MONGODB_DATABASE", "eago_reference_implementation")
 
+AUTH_DISABLED = os.environ.get("EAGO_AUTH_DISABLED", "").lower() == "true"
+VIEWER_TOKEN = os.environ.get("EAGO_VIEWER_TOKEN")
+OPERATOR_TOKEN = os.environ.get("EAGO_OPERATOR_TOKEN")
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "EAGO_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
+
 SPEC_VERSION = "0.1.0"
 
 PHASE_SCHEMAS = {

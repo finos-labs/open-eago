@@ -8,7 +8,7 @@ const MAX_EVENTS = 300;
  * every phase transition the instant it happens - the real-time replacement
  * for genjinni's setInterval + sleep()-faked animation polling loop.
  */
-export function useEagoFeed() {
+export function useEagoFeed(token: string | null) {
   const [events, setEvents] = useState<FeedEvent[]>([]);
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -16,11 +16,17 @@ export function useEagoFeed() {
   useEffect(() => {
     let cancelled = false;
     let retryDelay = 1000;
+    setEvents([]);
+    setConnected(false);
 
     function connect() {
       if (cancelled) return;
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
-      const ws = new WebSocket(`${proto}://${window.location.host}/ws/feed`);
+      if (!token) return;
+      const ws = new WebSocket(`${proto}://${window.location.host}/ws/feed`, [
+        "open-eago",
+        `open-eago-auth.${token}`,
+      ]);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -46,7 +52,7 @@ export function useEagoFeed() {
       cancelled = true;
       wsRef.current?.close();
     };
-  }, []);
+  }, [token]);
 
   return { events, connected };
 }
